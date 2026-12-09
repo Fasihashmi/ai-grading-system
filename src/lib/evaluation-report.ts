@@ -21,6 +21,10 @@ export async function writeEvaluationReport(evaluationId: number, result: Record
   const content = (scan.content ?? {}) as Record<string, unknown>;
   const assessment = (scan.assessment ?? {}) as Record<string, unknown>;
   const files = Array.isArray(scan.files) ? scan.files as Array<Record<string, unknown>> : [];
+  const fileAnalysis = Array.isArray(scan.fileAnalysis) ? scan.fileAnalysis as Array<Record<string, unknown>> : [];
+  const taskEvidence = Array.isArray(scan.taskEvidence) ? scan.taskEvidence as Array<Record<string, unknown>> : [];
+  const architecture = (scan.architecture ?? {}) as Record<string, unknown>;
+  const architectureCriteria = Array.isArray(architecture.criteria) ? architecture.criteria as Array<Record<string, unknown>> : [];
   const report = {
     generatedAt: new Date().toISOString(),
     evaluationId,
@@ -29,7 +33,11 @@ export async function writeEvaluationReport(evaluationId: number, result: Record
     files
   };
   const fileInventory = files.length
-    ? files.map((file) => `- \`${String(file.path)}\` (${String(file.kind)}, ${String(file.lines)} lines, ${String(file.bytes)} bytes)`).join('\n')
+    ? files.map((file) => {
+      const analysis = fileAnalysis.find((item) => item.path === file.path);
+      const roles = Array.isArray(analysis?.roles) ? analysis.roles.join(', ') : String(file.kind);
+      return `- \`${String(file.path)}\` (${roles}, ${String(file.lines)} lines, ${String(file.bytes)} bytes): ${String(analysis?.summary ?? 'No file responsibility summary.')}`;
+    }).join('\n')
     : '- No files recorded';
   await fs.writeFile(jsonPath, JSON.stringify(report, null, 2), 'utf8');
   const markdown = `# Repository Evaluation ${evaluationId}
@@ -79,6 +87,16 @@ ${markdownList(assessment.improvements as string[] | undefined)}
 ## Evidence
 
 ${markdownList(scan.evidence as string[] | undefined)}
+
+## Task Criteria
+
+${taskEvidence.length ? taskEvidence.map((item) => `- ${item.satisfied ? 'Confirmed' : 'Not confirmed'} (${Math.round(Number(item.coverage ?? 0) * 100)}%): ${String(item.criterion)} — evidence files: ${Array.isArray(item.evidenceFiles) ? item.evidenceFiles.join(', ') || 'none' : 'none'}`).join('\n') : '- No criteria were extracted'}
+
+## Architecture Checklist
+
+- Score: ${String(architecture.satisfiedCount ?? 0)}/${String(architecture.totalCount ?? (architectureCriteria.length || 7))} (${String(architecture.score ?? 0)}%)
+
+${architectureCriteria.length ? architectureCriteria.map((item) => `- ${item.satisfied ? 'Confirmed' : 'Not confirmed'}: ${String(item.id)}. ${String(item.criterion)} — ${String(item.details ?? '')} Evidence: ${Array.isArray(item.evidenceFiles) ? item.evidenceFiles.join(', ') || 'none' : 'none'}`).join('\n') : '- No architecture checklist was returned'}
 
 ## File Inventory
 

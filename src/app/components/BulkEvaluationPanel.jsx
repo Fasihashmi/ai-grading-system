@@ -91,7 +91,7 @@ export default function BulkEvaluationPanel({ taskPrompt, strictness, n8nWebhook
         return { githubProfileUrl: `https://github.com/${segments[0] ?? ''}`, repositoryUrl: segments.length > 1 ? target : '', userTask: taskPrompt, strictness, studentKey: item.studentKey, studentName: item.displayName };
       })()
       : { repositoryPath: target, userTask: taskPrompt, strictness, n8nWebhookUrl, studentKey: item.studentKey, studentName: item.displayName };
-    const endpoint = isGitHub ? '/api/evaluate' : '/api/evaluate/local';
+    const endpoint = isGitHub ? '/api?action=evaluate' : '/api?action=local-evaluate';
     if (runIdRef.current) body.runId = runIdRef.current;
 
     for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -111,7 +111,7 @@ export default function BulkEvaluationPanel({ taskPrompt, strictness, n8nWebhook
   const startBatch = async () => {
     if (!items.length || isRunning || !taskPrompt.trim()) return;
     cancelRef.current = false;
-    const runResponse = await fetch('/api/runs', {
+    const runResponse = await fetch('/api?action=runs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ method: 'bulk', task: taskPrompt, total: items.length })
@@ -152,7 +152,7 @@ export default function BulkEvaluationPanel({ taskPrompt, strictness, n8nWebhook
     };
     await Promise.all(Array.from({ length: Math.min(WORKERS, items.length) }, worker));
     setIsRunning(false);
-    await fetch(`/api/runs/${runIdRef.current}`, {
+    await fetch(`/api?action=runs&id=${runIdRef.current}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ completed: completedCount, failed: failedCount, status: cancelRef.current ? 'paused' : 'completed' })

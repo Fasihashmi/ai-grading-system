@@ -20,7 +20,7 @@ export default function HistoryPage() {
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
-      const response = await fetch('/api/knowledge');
+      const response = await fetch('/api?action=knowledge');
       const data = await response.json();
       if (cancelled) return;
       if (data.success) {
@@ -35,7 +35,7 @@ export default function HistoryPage() {
 
   const ask = async () => {
     if (!question.trim()) return;
-    const response = await fetch('/api/knowledge/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }) });
+    const response = await fetch('/api?action=ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }) });
     const data = await response.json();
     setAnswer(data.answer ?? data.error ?? 'No answer available.');
     setMatches(data.matches ?? []);
@@ -53,10 +53,10 @@ export default function HistoryPage() {
         <section className="history-ask glass-panel">
           <div className="history-search-row"><Search size={19} color="#67e8f9" /><input value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void ask(); }} placeholder="Which student had the highest score? What grade did C:\\student-project receive?" aria-label="Ask about past evaluations" /><button onClick={ask}><MessageCircle size={16} /> Ask history</button></div>
           <div className="history-answer">{answer}</div>
-          {matches.length > 0 && <div className="history-matches">{matches.map((match) => <div className="history-match" key={`${match.studentKey}-${match.createdAt}`}><span><strong>{match.displayName}</strong><small>{match.repository}</small></span><b>{match.score}/100 · {match.grade}</b>{match.evaluationId && <a href={`/api/evaluations/${match.evaluationId}/report`} title="Download report"><Download size={15} /></a>}</div>)}</div>}
+          {matches.length > 0 && <div className="history-matches">{matches.map((match) => <div className="history-match" key={`${match.studentKey}-${match.createdAt}`}><span><strong>{match.displayName}</strong><small>{match.repository}</small></span><b>{match.score}/100 · {match.grade}</b>{match.evaluationId && <a href={`/api?action=report&id=${match.evaluationId}`} title="Download report"><Download size={15} /></a>}</div>)}</div>}
         </section>
 
-        <section className="history-section"><h3>Students</h3>{loading ? <p className="muted">Loading saved knowledge...</p> : students.length === 0 ? <p className="muted">No saved student evaluations yet.</p> : <div className="student-grid">{students.map((student) => <article className="student-card" key={student.studentKey}><div><strong>{student.displayName}</strong><small title={student.repository}>{student.repository}</small></div><span>{student.evaluationCount} run{student.evaluationCount === 1 ? '' : 's'}</span><b>{student.bestScore ?? 0}/100 best</b>{student.latestEvaluationId && <a href={`/api/evaluations/${student.latestEvaluationId}/report?format=txt`} title="Download latest text report"><Download size={15} /></a>}</article>)}</div>}</section>
+        <section className="history-section"><h3>Students</h3>{loading ? <p className="muted">Loading saved knowledge...</p> : students.length === 0 ? <p className="muted">No saved student evaluations yet.</p> : <div className="student-grid">{students.map((student) => <article className="student-card" key={student.studentKey}><div><strong>{student.displayName}</strong><small title={student.repository}>{student.repository}</small></div><span>{student.evaluationCount} run{student.evaluationCount === 1 ? '' : 's'}</span><b>{student.bestScore ?? 0}/100 best</b>{student.latestEvaluationId && <a href={`/api?action=report&id=${student.latestEvaluationId}&format=txt`} title="Download latest text report"><Download size={15} /></a>}</article>)}</div>}</section>
         <section className="history-section"><h3>Grading runs</h3><div className="run-list">{runs.length === 0 ? <p className="muted">No runs saved yet.</p> : runs.map((run) => <div className="run-row" key={run.id}><span><strong>Run #{run.id}</strong><small>{run.method} · {run.task}</small></span><span>{run.completed}/{run.total} completed · {run.failed} errors</span><b className={`run-${run.status}`}>{run.status}</b></div>)}</div></section>
       </main>
       <Footer />

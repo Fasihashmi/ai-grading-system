@@ -1,5 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { gradeForScore, scoreAssessment } from './grading';
+import { inspectArchitecture, inspectFiles, type ArchitectureCriterion, type FileAnalysis, type TaskCriterion } from './task-inspection';
 
 const IGNORED_DIRECTORIES = new Set([
   '.git', '.next', 'node_modules', 'dist', 'build', 'coverage', '.venv', 'venv', '__pycache__',
@@ -17,6 +19,15 @@ const MAX_TOTAL_BYTES = 6_000_000;
 export type LocalRepositoryResult = {
   repository: string;
   files: Array<{ path: string; bytes: number; lines: number; kind: string }>;
+  fileAnalysis: FileAnalysis[];
+  taskEvidence: TaskCriterion[];
+  architecture: {
+    criteria: ArchitectureCriterion[];
+    score: number;
+    satisfiedCount: number;
+    totalCount: number;
+    allSatisfied: boolean;
+  };
   skippedFiles: Array<{ path: string; reason: string }>;
   scanComplete: boolean;
   scanLimits: { maxFiles: number; maxFileBytes: number; maxTotalBytes: number };
@@ -43,6 +54,8 @@ export type LocalRepositoryResult = {
     errorMarkers: number;
     secretsDetected: boolean;
     packageManagers: string[];
+    matchedTaskTokens: string[];
+    taskCoverage: number;
   };
   score: number;
   grade: string;
@@ -119,10 +132,6 @@ async function collectFiles(root: string, current: string, files: ScannedFile[],
   }
 }
 
-function tokensFor(value: string) {
-  return value.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((token) => token.length > 2);
-}
-
 function languageFor(filePath: string) {
   const extension = path.extname(filePath).toLowerCase();
   const languages: Record<string, string> = {
@@ -133,7 +142,7 @@ function languageFor(filePath: string) {
   return languages[extension];
 }
 
-export async function scanLocalRepository(repositoryPath: string, task: string): Promise<LocalRepositoryResult> {
+export async function scanLocalRepository(repositoryPath: string, task: string, strictness = 85): Promise<LocalRepositoryResult> {
   const root = path.resolve(repositoryPath);
   const stats = await fs.stat(root).catch(() => null);
   if (!stats?.isDirectory()) throw new Error('The local repository path must point to an accessible folder.');
@@ -144,12 +153,11 @@ export async function scanLocalRepository(repositoryPath: string, task: string):
   if (!files.length) throw new Error('No readable source or documentation files were found in this folder.');
 
   const relativePaths = files.map((file) => file.relativePath);
-  const taskTokens = tokensFor(task);
-  const taskMatches = files
-    .filter((file) => taskTokens.some((token) => `${file.relativePath} ${file.content}`.toLowerCase().includes(token)))
-    .map((file) => file.relativePath)
-    .slice(0, 20);
+  const taskInspection = inspectFiles(files.map((file) => ({ path: file.relativePath, content: file.content, bytes: file.bytes })), task, strictness);
+  const architecture = inspectArchitecture(files.map((file) => ({ path: file.relativePath, content: file.content, bytes: file.bytes })));
+  const taskMatches = taskInspection.taskMatches.slice(0, 20);
   const allText = files.map((file) => `${file.relativePath}\n${file.content}`).join('\n').toLowerCase();
+  const taskAvailable = taskInspection.taskAvailable;
   const sourceFiles = files.filter((file) => /\.(ts|tsx|js|jsx|py|java|cs|go|rs|php|sql)$/.test(file.relativePath));
   const testFiles = files.filter((file) => /(test|spec|__tests__)/i.test(file.relativePath)).length;
   const documentationFiles = files.filter((file) => /(^|\/)(readme|docs?\/)|\.(md|mdx)$/i.test(file.relativePath)).length;
@@ -195,10 +203,12 @@ export async function scanLocalRepository(repositoryPath: string, task: string):
   const workload = { score: workloadScore, level: workloadLevel, signals: workloadSignals, summary: workloadSignals.length ? `Signals found: ${workloadSignals.join(', ')}.` : 'No clear scaling, persistence, or validation signals were detected.' };
   const structureScore = Math.min(25, 4 + Math.min(7, Math.round(sourceFiles.length / 3)) + Math.min(5, configFiles) + Math.min(5, documentationFiles) + (entryPoints.length ? 4 : 0));
   const codeQualityScore = Math.max(0, Math.min(25, 9 + Math.min(5, comments / 5) + Math.min(5, errorMarkers / 3) + (testFiles ? 6 : 0) - Math.min(8, todoMarkers * 2) - (secretsDetected ? 8 : 0)));
-  const implementationScore = Math.min(25, Math.round(Math.min(15, functions / 2) + Math.min(5, imports / 6) + (taskMatches.length ? 5 : 0)));
+  const implementationScore = Math.min(25, Math.round(Math.min(15, functions / 2) + Math.min(5, imports / 6) + Math.min(5, taskInspection.taskCoverage * 5)));
   const productScore = Math.max(0, Math.min(25, 7 + Math.min(6, documentationFiles * 2) + Math.min(5, configFiles) + (entryPoints.length ? 4 : 0) + (packageManagers.length ? 3 : 0)));
-  const score = Math.max(0, Math.min(100, structureScore + codeQualityScore + implementationScore + productScore));
-  const grade = score >= 90 ? 'A' : score >= 80 ? 'B' : score >= 70 ? 'C' : score >= 60 ? 'D' : 'F';
+  const assessment = scoreAssessment({ structure: structureScore, codeQuality: codeQualityScore, implementation: implementationScore, product: productScore });
+  const rawScore = assessment.total;
+  const score = taskAvailable ? rawScore : 0;
+  const grade = taskAvailable ? gradeForScore(score) : 'N/A';
   const riskLevel = secretsDetected || todoMarkers > 4 ? 'High' : score >= 80 ? 'Low' : 'Medium';
   const strengths = [
     sourceFiles.length ? `${sourceFiles.length} source files were inspected.` : '',
@@ -223,6 +233,9 @@ export async function scanLocalRepository(repositoryPath: string, task: string):
   return {
     repository: root,
     files: files.map((file) => ({ path: file.relativePath, bytes: file.bytes, lines: file.content.split(/\r?\n/).length, kind: languageFor(file.relativePath) ?? 'text' })),
+    fileAnalysis: taskInspection.fileAnalysis,
+    taskEvidence: taskInspection.taskEvidence,
+    architecture,
     skippedFiles: state.skippedFiles,
     scanComplete: state.scanComplete,
     scanLimits: { maxFiles: MAX_FILES, maxFileBytes: MAX_FILE_BYTES, maxTotalBytes: MAX_TOTAL_BYTES },
@@ -240,14 +253,14 @@ export async function scanLocalRepository(repositoryPath: string, task: string):
       configFiles,
       entryPoints
     },
-    content: { taskMatches, imports, functions, comments, todoMarkers, errorMarkers, secretsDetected, packageManagers },
+    content: { taskMatches, imports, functions, comments, todoMarkers, errorMarkers, secretsDetected, packageManagers, matchedTaskTokens: taskInspection.matchedTokens, taskCoverage: taskInspection.taskCoverage },
     aiUseEstimate,
     workload,
     assessment: {
-      structure: structureScore,
-      codeQuality: codeQualityScore,
-      implementation: implementationScore,
-      product: productScore,
+      structure: assessment.structure,
+      codeQuality: assessment.codeQuality,
+      implementation: assessment.implementation,
+      product: assessment.product,
       strengths,
       concerns,
       improvements
@@ -255,12 +268,13 @@ export async function scanLocalRepository(repositoryPath: string, task: string):
     score,
     grade,
     riskLevel,
-    taskAvailable: taskMatches.length > 0,
+    taskAvailable,
     evidence: [
       `Scanned ${files.length} readable files (${Math.round(state.totalBytes / 1024)} KB).`,
       `Detected languages: ${languages.join(', ') || 'mixed text'}.`,
       `Found ${sourceFiles.length} source files, ${testFiles} test files, and ${documentationFiles} documentation files.`,
       `${functions} implementation symbols and ${imports} import/dependency signals were analyzed.`,
+      `Architecture checklist: ${architecture.satisfiedCount}/${architecture.totalCount} criteria satisfied (${architecture.score}%).`,
       secretsDetected ? 'Potential hard-coded secret pattern detected; manual review required.' : 'No obvious hard-coded secret pattern detected.',
       state.scanComplete ? 'The scan completed within configured safety limits.' : `The scan stopped at a safety limit; ${state.skippedFiles.length} skipped item(s) are listed in the result.`
     ]

@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
-import { saveEvaluation } from '../../../../lib/database';
-import { writeEvaluationReport } from '../../../../lib/evaluation-report';
-import { recordKnowledgeEvaluation } from '../../../../lib/knowledge-database';
-import { explainEvaluation } from '../../../../lib/evaluation-explanation';
-import { scanLocalRepository } from '../../../../lib/repository-scanner';
+import { saveEvaluation } from '../database';
+import { writeEvaluationReport } from '../evaluation-report';
+import { recordKnowledgeEvaluation } from '../knowledge-database';
+import { explainEvaluation } from '../evaluation-explanation';
+import { scanLocalRepository } from '../repository-scanner';
+import { taskFromInput } from '../task-inspection';
 
 export const runtime = 'nodejs';
 
@@ -22,6 +23,10 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => ({})) as {
       repositoryPath?: string;
       userTask?: string;
+      task?: string;
+      rubric?: string;
+      scenario?: string;
+      requirements?: string[] | Record<string, unknown>;
       n8nWebhookUrl?: string;
       strictness?: number;
       runId?: number;
@@ -29,16 +34,34 @@ export async function POST(request: Request) {
       studentName?: string;
     };
     const repositoryPath = body.repositoryPath?.trim() ?? '';
-    const userTask = body.userTask?.trim() ?? '';
+    const userTask = taskFromInput(body as Record<string, unknown>);
     if (!repositoryPath) return NextResponse.json({ success: false, error: 'A local repository folder is required.' }, { status: 400 });
     if (!userTask) return NextResponse.json({ success: false, error: 'A task or rubric is required before grading.' }, { status: 400 });
 
-    const scan = await scanLocalRepository(repositoryPath, userTask);
+    const strictness = Number.isFinite(body.strictness) ? Math.min(100, Math.max(10, Number(body.strictness))) : 85;
+    const scan = await scanLocalRepository(repositoryPath, userTask, strictness);
     const baseResult = {
       success: true,
       source: 'local',
       task: userTask,
       repository: scan.repository,
+      repositoryCount: 1,
+      languages: scan.languages,
+      technology: scan.technology,
+      architecture: scan.architecture,
+      repositoryValidity: {
+        valid: scan.analyzedFileCount > 0,
+        accessible: true,
+        readableFiles: scan.analyzedFileCount,
+        taskVerified: scan.taskAvailable,
+        scanComplete: scan.scanComplete,
+        reason: scan.taskAvailable ? 'The repository was readable and the requested task was verified.' : 'The repository was readable, but the requested task was not fully verified.'
+      },
+      readiness: {
+        score: Math.round((scan.assessment.product / 25) * 100),
+        level: scan.assessment.product >= 20 ? 'High' : scan.assessment.product >= 13 ? 'Moderate' : 'Limited',
+        summary: 'Product readiness is based on documentation, configuration, entry points, and package metadata.'
+      },
       taskAvailable: scan.taskAvailable,
       score: scan.score,
       grade: scan.grade,

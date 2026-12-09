@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { listStudents, listKnowledgeRuns, searchKnowledge } from '../../../lib/knowledge-database';
+import { listStudents, listKnowledgeRuns, searchKnowledge } from '../knowledge-database';
 
 export const runtime = 'nodejs';
 

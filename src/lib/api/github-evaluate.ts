@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server';
-import { saveEvaluation } from '../../../lib/database';
-import { writeEvaluationReport } from '../../../lib/evaluation-report';
-import { recordKnowledgeEvaluation } from '../../../lib/knowledge-database';
-import { explainEvaluation } from '../../../lib/evaluation-explanation';
+import { saveEvaluation } from '../database';
+import { writeEvaluationReport } from '../evaluation-report';
+import { recordKnowledgeEvaluation } from '../knowledge-database';
+import { explainEvaluation } from '../evaluation-explanation';
+import { gradeForScore, scoreAssessment } from '../grading';
+import { inspectArchitecture, inspectFiles, taskFromInput } from '../task-inspection';
 
 export const runtime = 'nodejs';
 
@@ -10,6 +12,10 @@ type EvaluationBody = {
   githubProfileUrl?: string;
   repositoryUrl?: string;
   userTask?: string;
+  task?: string;
+  rubric?: string;
+  scenario?: string;
+  requirements?: string[] | Record<string, unknown>;
   strictness?: number;
   runId?: number;
   studentKey?: string;
@@ -43,8 +49,6 @@ type GitHubTree = {
   tree?: GitHubTreeItem[];
   truncated?: boolean;
 };
-
-const TASK_STOP_WORDS = new Set(['the', 'and', 'for', 'with', 'check', 'whether', 'task', 'implemented', 'grade', 'project', 'repository', 'student', 'application', 'system', 'code', 'final', 'year', 'hello', 'world', 'readme', 'app', 'website', 'web']);
 
 function cleanUrl(value?: string) {
   if (!value) return '';
@@ -83,37 +87,47 @@ function parseGitHubRepo(input?: string) {
   }
 }
 
+function languageForPath(filePath: string) {
+  const extension = filePath.slice(filePath.lastIndexOf('.')).toLowerCase();
+  const languages: Record<string, string> = {
+    '.ts': 'TypeScript', '.tsx': 'TypeScript React', '.js': 'JavaScript', '.jsx': 'JavaScript React',
+    '.py': 'Python', '.java': 'Java', '.cs': 'C#', '.go': 'Go', '.rs': 'Rust', '.php': 'PHP',
+    '.sql': 'SQL', '.css': 'CSS', '.html': 'HTML', '.md': 'Markdown', '.mdx': 'Markdown',
+    '.json': 'JSON', '.yaml': 'YAML', '.yml': 'YAML'
+  };
+  return languages[extension];
+}
+
 async function githubFetch<T>(url: string): Promise<T> {
+  const token = process.env.GITHUB_TOKEN;
   const response = await fetch(url, {
     headers: {
       Accept: 'application/vnd.github+json',
-      'User-Agent': 'GitHub-Task-Evaluator/1.0'
+      'User-Agent': 'GitHub-Task-Evaluator/1.0',
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
     },
-    next: { revalidate: 60 }
+    signal: AbortSignal.timeout(12000),
+    cache: 'no-store'
   });
 
   if (!response.ok) {
-    throw new Error(`GitHub lookup failed for ${url} (${response.status})`);
+    throw new Error(`GitHub lookup failed (${response.status} ${response.statusText}).`);
   }
 
   return response.json() as Promise<T>;
 }
 
 async function githubRawFetch(url: string) {
-  const response = await fetch(url, { headers: { 'User-Agent': 'GitHub-Task-Evaluator/1.0' }, next: { revalidate: 60 } });
+  const response = await fetch(url, {
+    headers: { 'User-Agent': 'GitHub-Task-Evaluator/1.0' },
+    signal: AbortSignal.timeout(12000),
+    cache: 'no-store'
+  });
   if (!response.ok) return '';
   return response.text();
 }
 
-function tokenizeTask(task: string) {
-  return task
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter(Boolean);
-}
-
-async function inspectRepoForTask(username: string, repo: GitHubRepo, taskTokens: string[]) {
+async function inspectRepoForTask(username: string, repo: GitHubRepo, task: string, strictness: number) {
   try {
     const repoMeta = await githubFetch<GitHubRepo>(`https://api.github.com/repos/${username}/${repo.name}`);
     const branch = repoMeta.default_branch ?? 'main';
@@ -124,9 +138,11 @@ async function inspectRepoForTask(username: string, repo: GitHubRepo, taskTokens
       .map((item) => item.path as string);
     const paths = treeFiles;
     const contentPieces: string[] = [];
+    let totalContentLength = 0;
     const readableFiles: string[] = [];
+    const readableContents: Array<{ path: string; content: string }> = [];
 
-    for (let index = 0; index < treeFiles.length && contentPieces.join('').length < 6000000; index += 8) {
+    for (let index = 0; index < treeFiles.length && totalContentLength < 6000000; index += 8) {
       const batch = treeFiles.slice(index, index + 8);
       const pieces = await Promise.all(batch.map(async (file) => {
         const extension = file.slice(file.lastIndexOf('.')).toLowerCase();
@@ -137,17 +153,18 @@ async function inspectRepoForTask(username: string, repo: GitHubRepo, taskTokens
       }));
       pieces.filter((piece): piece is { file: string; content: string } => Boolean(piece)).forEach((piece) => {
         readableFiles.push(piece.file);
+        readableContents.push({ path: piece.file, content: piece.content });
         contentPieces.push(piece.content);
+        totalContentLength += piece.content.length;
       });
     }
 
+    const inspection = inspectFiles(readableContents, task, strictness);
+    const architecture = inspectArchitecture(readableContents);
     const evidenceText = [repo.name, repo.full_name, repo.description ?? '', paths.join(' '), contentPieces.join(' ')].join(' ').toLowerCase();
-    const meaningfulTokens = taskTokens.filter((token) => token.length > 2 && !TASK_STOP_WORDS.has(token));
-    const tokensToMatch = meaningfulTokens.length ? meaningfulTokens : taskTokens;
-    const overlap = tokensToMatch.filter((token) => evidenceText.includes(token)).length;
-    const exactness = tokensToMatch.every((token) => evidenceText.includes(token)) ? 1 : 0;
+    const exactness = inspection.taskAvailable ? 1 : 0;
     const implementationSignals = ['package.json', 'src/', 'app/', 'pyproject', 'requirements', 'readme', 'main', 'index', 'server', 'api'].filter((token) => evidenceText.includes(token)).length;
-    const contentMatchRatio = overlap / Math.max(1, tokensToMatch.length);
+    const contentMatchRatio = inspection.taskCoverage;
     const score = readableFiles.length === 0 ? 0 : Math.min(100, Math.max(0, Math.round(contentMatchRatio * 60 + exactness * 20 + Math.min(15, implementationSignals * 2) + Math.min(5, readableFiles.length / 10))));
 
     return {
@@ -156,14 +173,19 @@ async function inspectRepoForTask(username: string, repo: GitHubRepo, taskTokens
       evidence: readableFiles.slice(0, 20),
       allFiles: paths,
       readableFiles,
+      fileAnalysis: inspection.fileAnalysis,
+      taskEvidence: inspection.taskEvidence,
+      architecture,
       implementationSignals,
-      taskEvidence: meaningfulTokens.length > 0 && overlap === meaningfulTokens.length,
+      taskAvailable: inspection.taskAvailable,
       contentRead: readableFiles.length > 0,
-      matchedTokens: tokensToMatch.filter((token) => evidenceText.includes(token)),
-      treeTruncated: tree.truncated === true
+      matchedTokens: inspection.matchedTokens,
+      treeTruncated: tree.truncated === true,
+      inspectionError: ''
     };
-  } catch {
-    return { repo, score: 0, evidence: [], allFiles: [], readableFiles: [], implementationSignals: 0, taskEvidence: false, contentRead: false, matchedTokens: [], treeTruncated: false };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unknown repository inspection error.';
+    return { repo, score: 0, evidence: [], allFiles: [], readableFiles: [], fileAnalysis: [], taskEvidence: [], architecture: inspectArchitecture([]), implementationSignals: 0, taskAvailable: false, contentRead: false, matchedTokens: [], treeTruncated: false, inspectionError: message };
   }
 }
 
@@ -184,7 +206,6 @@ async function evaluateStudentTask(githubProfileUrl: string, repositoryUrl: stri
     };
   }
 
-  const taskTokens = tokenizeTask(normalizedTask);
   const requestedRepo = repositoryUrl ? parseGitHubRepo(repositoryUrl) : null;
   if (repositoryUrl && !requestedRepo) {
     return {
@@ -206,6 +227,13 @@ async function evaluateStudentTask(githubProfileUrl: string, repositoryUrl: stri
 
   const repos = await githubFetch<GitHubRepo[]>(`https://api.github.com/users/${parsed.username}/repos?per_page=100`);
   const publicRepos = repos.filter((repo) => !repo.private);
+  const availableRepositories = publicRepos.map((repo) => ({
+    name: repo.name,
+    fullName: repo.full_name,
+    url: repo.html_url ?? `https://github.com/${parsed.username}/${repo.name}`,
+    description: repo.description ?? '',
+    defaultBranch: repo.default_branch ?? 'main'
+  }));
   if (requestedRepo && !publicRepos.some((repo) => repo.name.toLowerCase() === requestedRepo.name.toLowerCase())) {
     return {
       success: true,
@@ -213,6 +241,7 @@ async function evaluateStudentTask(githubProfileUrl: string, repositoryUrl: stri
       repository: requestedRepo.canonicalUrl,
       studentProfile: parsed.canonicalUrl,
       task: normalizedTask,
+      availableRepositories,
       score: 0,
       grade: 'N/A',
       errorCode: 'REPOSITORY_NOT_FOUND',
@@ -232,7 +261,7 @@ async function evaluateStudentTask(githubProfileUrl: string, repositoryUrl: stri
   const inspections: Array<Awaited<ReturnType<typeof inspectRepoForTask>>> = [];
   for (let index = 0; index < reposToInspect.length; index += 4) {
     const batch = reposToInspect.slice(index, index + 4);
-    inspections.push(...await Promise.all(batch.map((repo) => inspectRepoForTask(parsed.username, repo, taskTokens))));
+    inspections.push(...await Promise.all(batch.map((repo) => inspectRepoForTask(parsed.username, repo, normalizedTask, strictness))));
   }
   const scoredMatches = inspections.map((repoInspection) => ({
     repo: repoInspection.repo,
@@ -240,19 +269,23 @@ async function evaluateStudentTask(githubProfileUrl: string, repositoryUrl: stri
     evidence: repoInspection.evidence,
     allFiles: repoInspection.allFiles,
     readableFiles: repoInspection.readableFiles,
-    implementationSignals: repoInspection.implementationSignals,
+    fileAnalysis: repoInspection.fileAnalysis,
     taskEvidence: repoInspection.taskEvidence,
+    architecture: repoInspection.architecture,
+    implementationSignals: repoInspection.implementationSignals,
+    taskAvailable: repoInspection.taskAvailable,
     contentRead: repoInspection.contentRead,
     matchedTokens: repoInspection.matchedTokens,
-    treeTruncated: repoInspection.treeTruncated
+    treeTruncated: repoInspection.treeTruncated,
+    inspectionError: repoInspection.inspectionError
   }));
 
   const matchingRepos = scoredMatches
     .filter((item): item is NonNullable<typeof item> => item !== null)
-    .filter((item) => item.contentRead && item.taskEvidence)
+    .filter((item) => item.contentRead && item.taskAvailable)
     .sort((a, b) => b.matchScore - a.matchScore);
 
-  if (!matchingRepos.length || (requestedRepo && (!matchingRepos[0].taskEvidence || !matchingRepos[0].contentRead || matchingRepos[0].repo.name.toLowerCase() !== requestedRepo.name.toLowerCase()))) {
+  if (!matchingRepos.length || (requestedRepo && (!matchingRepos[0].taskAvailable || !matchingRepos[0].contentRead || matchingRepos[0].repo.name.toLowerCase() !== requestedRepo.name.toLowerCase()))) {
     const repoMessage = requestedRepo
       ? `The repository ${requestedRepo.canonicalUrl} was found, but the requested task was not detected inside it.`
       : `The student profile ${parsed.canonicalUrl} was found, but no repository appears to contain the requested task: "${normalizedTask}".`;
@@ -262,10 +295,18 @@ async function evaluateStudentTask(githubProfileUrl: string, repositoryUrl: stri
       repository: requestedRepo?.canonicalUrl ?? parsed.canonicalUrl,
       studentProfile: parsed.canonicalUrl,
       task: normalizedTask,
+      availableRepositories,
       score: 0,
       grade: 'N/A',
       errorCode: 'TASK_NOT_FOUND',
-      summary: repoMessage,
+      repositoryMatches: scoredMatches.map((item) => ({
+        repository: item.repo.full_name,
+        inspected: !item.inspectionError,
+        error: item.inspectionError || undefined
+      })),
+      summary: scoredMatches.every((item) => item.inspectionError)
+        ? `GitHub repositories were found, but their contents could not be inspected: ${scoredMatches.map((item) => item.inspectionError).filter(Boolean).join('; ')}`
+        : repoMessage,
       checks: [
         'Student GitHub profile was validated successfully.',
         'Task description was provided and processed.',
@@ -283,6 +324,16 @@ async function evaluateStudentTask(githubProfileUrl: string, repositoryUrl: stri
       taskAvailable: false,
       repository: parsed.canonicalUrl,
       task: normalizedTask,
+      availableRepositories,
+      repositoryMatches: scoredMatches.map((item) => ({
+        repository: item.repo.full_name,
+        score: item.matchScore,
+        taskAvailable: item.taskAvailable,
+        matchedTokens: item.matchedTokens,
+        evidenceFiles: item.evidence,
+        analyzedFileCount: item.readableFiles.length,
+        fileCount: item.allFiles.length
+      })),
       score: 0,
       grade: 'N/A',
       summary: `The student profile ${parsed.canonicalUrl} was found, but no valid repository match could be verified for "${normalizedTask}".`,
@@ -296,9 +347,21 @@ async function evaluateStudentTask(githubProfileUrl: string, repositoryUrl: stri
   }
 
   const adjustedScore = Math.min(99, Math.max(0, Math.round(bestMatch.matchScore * (0.7 + strictness / 220))));
-  const score = Math.min(99, adjustedScore);
-  const grade = score >= 90 ? 'A' : score >= 80 ? 'B' : score >= 70 ? 'C' : score >= 60 ? 'D' : 'F';
+  const assessment = scoreAssessment({
+    structure: 5 + bestMatch.implementationSignals * 2,
+    codeQuality: 8 + Math.min(12, bestMatch.readableFiles.length / 10),
+    implementation: Math.round(adjustedScore / 4),
+    product: 7 + bestMatch.implementationSignals * 2 + (bestMatch.readableFiles.length > 0 ? 3 : 0)
+  });
+  const score = assessment.total;
+  const grade = gradeForScore(score);
   const riskLevel = score >= 80 ? 'Low' : score >= 70 ? 'Medium' : 'High';
+  const languages = [...new Set(bestMatch.allFiles.map(languageForPath).filter(Boolean))] as string[];
+  const readiness = {
+    score: Math.round((assessment.product / 25) * 100),
+    level: assessment.product >= 20 ? 'High' : assessment.product >= 13 ? 'Moderate' : 'Limited',
+    summary: 'Product readiness is based on repository structure, configuration, entry points, and implementation evidence.'
+  };
 
   return {
     success: true,
@@ -308,6 +371,18 @@ async function evaluateStudentTask(githubProfileUrl: string, repositoryUrl: stri
     studentProfile: parsed.canonicalUrl,
     studentName: user.name ?? user.login ?? parsed.username,
     task: normalizedTask,
+    repositoryCount: availableRepositories.length,
+    availableRepositories,
+    architecture: bestMatch.architecture,
+    repositoryValidity: {
+      valid: bestMatch.contentRead && !bestMatch.treeTruncated,
+      accessible: true,
+      readableFiles: bestMatch.readableFiles.length,
+      taskVerified: bestMatch.taskAvailable,
+      scanComplete: !bestMatch.treeTruncated,
+      reason: bestMatch.taskAvailable ? 'The repository was accessible, readable, and the requested task was verified.' : 'The repository was accessible, but the requested task was not fully verified.'
+    },
+    readiness,
     score,
     grade,
     riskLevel,
@@ -320,14 +395,19 @@ async function evaluateStudentTask(githubProfileUrl: string, repositoryUrl: stri
       skippedFiles: bestMatch.allFiles.filter((file) => !bestMatch.readableFiles.includes(file)).map((file) => ({ path: file, reason: 'binary, oversized, or unavailable through GitHub content endpoint' })),
       scanComplete: !bestMatch.treeTruncated,
       taskMatches: bestMatch.matchedTokens,
+      taskEvidence: bestMatch.taskEvidence,
+      architecture: bestMatch.architecture,
+      fileAnalysis: bestMatch.fileAnalysis,
       evidence: bestMatch.evidence,
       contentRead: bestMatch.contentRead,
-      technology: [...new Set(bestMatch.allFiles.map((file) => file.split('.').pop()?.toUpperCase()).filter(Boolean))],
+      taskCoverage: bestMatch.taskEvidence.length ? bestMatch.taskEvidence.reduce((sum, item) => sum + item.coverage, 0) / bestMatch.taskEvidence.length : 0,
+      languages,
+      technology: [...new Set([...languages, ...bestMatch.fileAnalysis.flatMap((file) => file.roles)])],
       assessment: {
-        structure: Math.min(25, 5 + bestMatch.implementationSignals * 2),
-        codeQuality: Math.min(25, 8 + Math.min(12, bestMatch.readableFiles.length / 10)),
-        implementation: Math.min(25, Math.round(bestMatch.matchScore / 4)),
-        product: Math.max(0, 100 - Math.min(25, 5 + bestMatch.implementationSignals * 2) - Math.min(25, 8 + Math.min(12, bestMatch.readableFiles.length / 10)) - Math.min(25, Math.round(bestMatch.matchScore / 4))),
+        structure: assessment.structure,
+        codeQuality: assessment.codeQuality,
+        implementation: assessment.implementation,
+        product: assessment.product,
         improvements: ['Review the file-level evidence and run the repository test/build commands before final submission.']
       }
     },
@@ -338,6 +418,7 @@ async function evaluateStudentTask(githubProfileUrl: string, repositoryUrl: stri
       `Repository content and file structure were checked for evidence related to "${normalizedTask}".`,
       `Opened ${bestMatch.readableFiles.length} readable files from a ${bestMatch.allFiles.length}-file repository tree.`,
       `Task evidence tokens found in file content: ${bestMatch.matchedTokens.join(', ') || 'none'}.`,
+      `Architecture checklist: ${bestMatch.architecture.satisfiedCount}/${bestMatch.architecture.totalCount} criteria satisfied (${bestMatch.architecture.score}%).`,
       `Current assessment: ${grade} with ${riskLevel.toLowerCase()} implementation risk.`
     ],
     recommendation: 'Review the repository implementation against the task requirements and confirm whether the deliverable is completed and working end-to-end.'
@@ -347,9 +428,9 @@ async function evaluateStudentTask(githubProfileUrl: string, repositoryUrl: stri
 export async function POST(request: Request) {
   try {
     const body = (await request.json().catch(() => ({}))) as EvaluationBody;
-    const userTask = (body.userTask ?? '').trim();
+    const userTask = taskFromInput(body as Record<string, unknown>);
     const githubProfileUrl = cleanUrl(body.githubProfileUrl);
-    const strictness = Number.isFinite(body.strictness) ? Number(body.strictness) : 85;
+    const strictness = Number.isFinite(body.strictness) ? Math.min(100, Math.max(10, Number(body.strictness))) : 85;
 
     if (!githubProfileUrl) {
       return NextResponse.json({ success: false, error: 'Student GitHub profile URL is required.' }, { status: 400 });
