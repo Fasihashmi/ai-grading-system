@@ -11,54 +11,26 @@ npm run dev
 
 Open `http://localhost:3000`, enter the absolute path to a repository under **Local repository workflow**, then run **Scan and grade**. The SQLite database is created at `data/assessments.db` on the same computer. Set `ASSESSOR_DB_PATH` to move it elsewhere. The `data/` directory is intentionally ignored by git because it contains teacher/student evaluation history.
 
-## n8n integration
-
-The app supports both directions of n8n automation:
-
-- Configure an n8n webhook URL in the workflow panel. Completed local scans POST `{ event: "evaluation.completed", evaluationId, result }` to it.
-- Configure an n8n HTTP Request node to POST to `/api?action=webhook` with `{ "repositoryPath": "C:\\path\\to\\repo", "userTask": "the rubric" }`. Set `N8N_WEBHOOK_TOKEN` in the app environment and send the same value in the `x-n8n-token` header to protect inbound automation.
-
-All application API operations use the unified `/api` route with an `action` query parameter. Saved history is available at `GET /api?action=knowledge`, knowledge search at `POST /api?action=ask`, and reports through `GET /api?action=report&id=<evaluationId>`.
-
-GitHub evaluation remains available through the original profile/repository form and is also saved to the same history database.
-
-Use `GET /api?action=health` to check the application endpoint and its GitHub API/raw-content integrations. Network restrictions, GitHub rate limits, private repositories, and connectivity can affect remote evaluations. Set `GITHUB_TOKEN` in the server environment to authenticate GitHub API requests and raise the available API rate limit; the token is never sent to the browser. GitHub requests have a 12-second timeout.
-
-The floating **Ask assessor** chatbot searches saved evaluation history using `POST /api?action=ask`; it does not call an external AI provider. Local grading results include rubric checkpoint coverage, evidence files, scan completeness, and architecture checks.
-
-See `docs/assessment-review.docx` for the evaluation workflow, checkpoint test results, API limitations, and follow-up recommendations.
-
-## Getting Started
-
-First, run the development server:
-
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
-
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+1. How I Made It
+I designed the system as a clean, full-stack web app so a teacher can use it directly in a browser without installing heavy desktop software:
+Frontend & Backend in Next.js + TypeScript: I built the interface and API routes inside a single Next.js project using TypeScript for type safety and clean code structure. There are three simple input modes: /local for folders on a computer, /github for a single public GitHub link, and /bulk for grading an entire class list at once.
+Static Code Inspection Engine: Rather than executing untrusted student code on the server, the assessor reads the repository structure and source files statically. It breaks the teacher's assignment prompt into specific checkpoints, searches across project files for matching implementation evidence, and calculates both a checkpoint pass list and an overall repository quality score.
+Local History & Built-in Assistant: Every completed evaluation is saved locally so teachers can revisit Past results, download reports, or ask questions through a floating Ask assessor chatbot.
+2. Difficulties I Faced & How I Solved Them
+While building and testing the app, several real-world edge cases came up that required rethinking how the scanner handles code and external APIs:
+1. Code split across multiple files was getting missed: In real projects, a single feature (like saving a reservation) is rarely in one file—it is split between a UI form, an API handler, and a database file. At first, checking files in isolation caused false negatives. I updated the evidence collector to gather and link supporting snippets across multiple files under the same checkpoint.
+2. GitHub API rate limits and slow/hanging requests: Scanning GitHub repositories without authentication hits a strict 60-request-per-hour limit, and slow network responses could freeze the UI. I added a 12-second timeout on GitHub requests, clearer error messages (distinguishing missing/private repos from rate limits), and support for a server-side GITHUB_TOKEN that raises the limit to 5,000 requests/hour without ever exposing the token to the browser.
+3. Preventing fake scores on wrong submissions: I had to make sure the tool would not give random partial credit if a student submitted the wrong project. When I tested a community garden app against an unrelated lunar-rover assignment prompt, I tuned the grading logic so it clearly flags the task as not found and assigns N/A (0/100) instead of a misleading grade.
+4. Explaining the difference between task pass and overall code quality: On my community garden test project, all 4 assignment checkpoints passed, yet the overall repository score was 47.2/100 (F). I separated the checkpoint checklist from the overall heuristic score in the report so a teacher can clearly see when a student met every functional requirement even if the repository lacked extra documentation or tests.
+3. What Makes It Better Than Other Code-Grading Tools
+Feature	Typical Automated Graders	AI Code Assessor
+Safety & Setup	Run student code inside heavy Docker containers that are slow and risky if code has infinite loops or malicious scripts.	Uses fast static inspection—never executes untrusted student code on the host machine.
+Grading Transparency	Give a single black-box pass/fail number without showing why points were lost.	Cites exact file paths and code snippets for every checkpoint so teachers can verify the evidence in seconds.
+Student Privacy	Send full student repositories to external third-party AI APIs during follow-up queries.	The Ask assessor chatbot searches only saved local grading history—student code is never sent externally.
+Flexible Workflow	Force students to push to one specific platform or rigid folder template.	Supports local folders (/local), single GitHub repos (/github), and whole-class batch lists (/bulk) in one place.
+4. How I Tested & Verified Everything
+Before finalizing this build, I verified both code quality and end-to-end functionality:
+Positive Test (Community Garden Portal): Tested a full project with 4 checkpoints (bed booking with date validation, coordinator email approval/cancellation, weekly availability calendar, and SQLite persistence with conflict tests) at 75% strictness—all 4/4 checkpoints were confirmed with exact file citations.
+Negative Test (Lunar-Rover Prompt): Tested the same project against an unrelated prompt—it cleanly returned N/A (0/100) rather than guessing a score.
+Build & Health Checks: Passed ESLint and the optimized Next.js production build (including TypeScript checks), verified the Ask assessor chatbot against saved records, and tested live GitHub connectivity via GET /api?action=health.
+Summary for Review: Because static analysis inspects code structure rather than running the program, AI Code Assessor is built to assist professors—saving hours of manual file searching while keeping the final grading decision in human hands.
