@@ -1,36 +1,92 @@
 # AI Code Assessor
 
-This Next.js app evaluates student repositories from GitHub or a local folder on the teacher's computer. Local evaluations recursively inspect readable source, configuration, tests, documentation, imports, implementation symbols, task evidence, and basic risk signals. Generated output and dependency folders are skipped.
+AI Code Assessor helps teachers review student code submissions from a local folder or GitHub repository. It statically inspects project files, matches repository evidence to assignment requirements, and produces an explainable assessment. It does **not** execute student code.
 
-## Local workflow
+## What it does
+
+- **Evaluate a local repository** on the machine running the app.
+- **Evaluate a GitHub repository** from its URL.
+- **Run bulk evaluations** for a class list.
+- **Inspect assignment requirements** and show supporting evidence from repository files.
+- **Compare task completion with repository quality** so the checklist and quality score remain distinct.
+- **Save evaluation history locally**, revisit past results, download reports, and ask questions about saved evaluations.
+
+## Quick start
+
+### Requirements
+
+- Node.js and npm
+- GitHub access for evaluations that use GitHub repositories
+
+### Install and run
 
 ```bash
+git clone https://github.com/Fasihashmi/ai-grading-system.git
+cd ai-grading-system
 npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`, enter the absolute path to a repository under **Local repository workflow**, then run **Scan and grade**. The SQLite database is created at `data/assessments.db` on the same computer. Set `ASSESSOR_DB_PATH` to move it elsewhere. The `data/` directory is intentionally ignored by git because it contains teacher/student evaluation history.
+Open [http://localhost:3000](http://localhost:3000) in your browser. Choose a workflow, provide an assignment prompt, then submit the repository or class list for evaluation.
 
-1. How I Made It
-I designed the system as a clean, full-stack web app so a teacher can use it directly in a browser without installing heavy desktop software:
-Frontend & Backend in Next.js + TypeScript: I built the interface and API routes inside a single Next.js project using TypeScript for type safety and clean code structure. There are three simple input modes: /local for folders on a computer, /github for a single public GitHub link, and /bulk for grading an entire class list at once.
-Static Code Inspection Engine: Rather than executing untrusted student code on the server, the assessor reads the repository structure and source files statically. It breaks the teacher's assignment prompt into specific checkpoints, searches across project files for matching implementation evidence, and calculates both a checkpoint pass list and an overall repository quality score.
-Local History & Built-in Assistant: Every completed evaluation is saved locally so teachers can revisit Past results, download reports, or ask questions through a floating Ask assessor chatbot.
-2. Difficulties I Faced & How I Solved Them
-While building and testing the app, several real-world edge cases came up that required rethinking how the scanner handles code and external APIs:
-1. Code split across multiple files was getting missed: In real projects, a single feature (like saving a reservation) is rarely in one file—it is split between a UI form, an API handler, and a database file. At first, checking files in isolation caused false negatives. I updated the evidence collector to gather and link supporting snippets across multiple files under the same checkpoint.
-2. GitHub API rate limits and slow/hanging requests: Scanning GitHub repositories without authentication hits a strict 60-request-per-hour limit, and slow network responses could freeze the UI. I added a 12-second timeout on GitHub requests, clearer error messages (distinguishing missing/private repos from rate limits), and support for a server-side GITHUB_TOKEN that raises the limit to 5,000 requests/hour without ever exposing the token to the browser.
-3. Preventing fake scores on wrong submissions: I had to make sure the tool would not give random partial credit if a student submitted the wrong project. When I tested a community garden app against an unrelated lunar-rover assignment prompt, I tuned the grading logic so it clearly flags the task as not found and assigns N/A (0/100) instead of a misleading grade.
-4. Explaining the difference between task pass and overall code quality: On my community garden test project, all 4 assignment checkpoints passed, yet the overall repository score was 47.2/100 (F). I separated the checkpoint checklist from the overall heuristic score in the report so a teacher can clearly see when a student met every functional requirement even if the repository lacked extra documentation or tests.
-3. What Makes It Better Than Other Code-Grading Tools
-Feature	Typical Automated Graders	AI Code Assessor
-Safety & Setup	Run student code inside heavy Docker containers that are slow and risky if code has infinite loops or malicious scripts.	Uses fast static inspection—never executes untrusted student code on the host machine.
-Grading Transparency	Give a single black-box pass/fail number without showing why points were lost.	Cites exact file paths and code snippets for every checkpoint so teachers can verify the evidence in seconds.
-Student Privacy	Send full student repositories to external third-party AI APIs during follow-up queries.	The Ask assessor chatbot searches only saved local grading history—student code is never sent externally.
-Flexible Workflow	Force students to push to one specific platform or rigid folder template.	Supports local folders (/local), single GitHub repos (/github), and whole-class batch lists (/bulk) in one place.
-4. How I Tested & Verified Everything
-Before finalizing this build, I verified both code quality and end-to-end functionality:
-Positive Test (Community Garden Portal): Tested a full project with 4 checkpoints (bed booking with date validation, coordinator email approval/cancellation, weekly availability calendar, and SQLite persistence with conflict tests) at 75% strictness—all 4/4 checkpoints were confirmed with exact file citations.
-Negative Test (Lunar-Rover Prompt): Tested the same project against an unrelated prompt—it cleanly returned N/A (0/100) rather than guessing a score.
-Build & Health Checks: Passed ESLint and the optimized Next.js production build (including TypeScript checks), verified the Ask assessor chatbot against saved records, and tested live GitHub connectivity via GET /api?action=health.
-Summary for Review: Because static analysis inspects code structure rather than running the program, AI Code Assessor is built to assist professors—saving hours of manual file searching while keeping the final grading decision in human hands.
+### Production build
+
+```bash
+npm run lint
+npm run build
+npm start
+```
+
+## Workflows
+
+| Workflow | Use it for |
+| --- | --- |
+| Local repository | Scan a folder accessible to the machine running the app. Enter its absolute path. |
+| GitHub repository | Evaluate a repository using its GitHub URL. |
+| Bulk evaluation | Evaluate multiple submissions from a class list. |
+| History | Reopen saved evaluations and download reports. |
+
+For a local scan, open **Local repository workflow**, enter the repository's absolute path, and select **Scan and grade**. The path is resolved by the server, not by the browser; run the app on a machine that can access the folder.
+
+## How assessment works
+
+The assessor reads project files and gathers implementation evidence related to the assignment prompt. Evidence can come from multiple files, and reports include file paths and relevant snippets to support review. The result separates assignment checkpoint status from an overall repository-quality score. If the repository does not appear to match the assignment, the assessor can report the task as not found rather than present an ordinary score.
+
+This is a review aid, not a substitute for instructor judgment. Static inspection cannot establish that an application runs correctly, and heuristic quality scores should be interpreted alongside the cited evidence.
+
+## Configuration
+
+Create a `.env.local` file in the project root if you need to change the database location or configure GitHub API access:
+
+```dotenv
+ASSESSOR_DB_PATH=data/assessments.db
+GITHUB_TOKEN=your_github_token
+```
+
+- `ASSESSOR_DB_PATH` sets the SQLite database path. By default, evaluation history is stored in `data/assessments.db`.
+- `GITHUB_TOKEN` is optional and can provide authenticated GitHub API access to reduce rate-limit issues. Keep it server-side; do not commit it or expose it in browser code.
+
+The `data/` directory is ignored by Git because it can contain evaluation history.
+
+## Safety and data handling
+
+- Student source is inspected statically; the assessor does not run submitted programs.
+- Local repository access is from the computer or server running this app. Only run it in a trusted environment, and avoid exposing a locally hosted instance to untrusted users.
+- Evaluation history is stored in the configured SQLite database on the app host. Protect that database appropriately, especially when it contains student work or grades.
+- GitHub evaluations require the app host to access GitHub. Keep any configured token private and use only the access it needs.
+
+## Tech stack
+
+- Next.js and React
+- TypeScript
+- SQLite via `better-sqlite3`
+- Tailwind CSS
+
+## Development commands
+
+| Command | Description |
+| --- | --- |
+| `npm run dev` | Start the development server. |
+| `npm run lint` | Run ESLint. |
+| `npm run build` | Create a production build. |
+| `npm start` | Start the production server. |
